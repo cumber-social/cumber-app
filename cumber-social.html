@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Cumber - Das Sperrige Netzwerk</title>
+<style>
+  /* Sperrig altbackenes Design */
+  body {
+    font-family: monospace, monospace;
+    background: #eee;
+    color: #333;
+    margin: 0; padding: 0;
+  }
+  #container {
+    max-width: 450px;
+    margin: 1rem auto;
+    background: #ddd;
+    border: 3px solid #999;
+    padding: 10px;
+  }
+  input, button, textarea {
+    font-family: monospace;
+    font-size: 14px;
+    margin: 4px 0;
+    padding: 4px;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  button {
+    cursor: pointer;
+    background: #bbb;
+    border: 1px solid #666;
+  }
+  button:disabled {
+    background: #eee;
+    color: #999;
+    cursor: not-allowed;
+  }
+  .warning {
+    color: red;
+    font-weight: bold;
+  }
+  .nav-btn {
+    width: auto;
+    display: inline-block;
+    margin-right: 6px;
+  }
+  .profile-info {
+    background: #fff;
+    padding: 8px;
+    margin-top: 10px;
+    border: 1px solid #999;
+  }
+  img {
+    max-width: 100%;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+  .link-warning {
+    color: red;
+    font-size: 12px;
+  }
+  .user-list {
+    background: #ccc;
+    padding: 5px;
+    margin-top: 5px;
+    font-size: 12px;
+    overflow-x: auto;
+  }
+</style>
+</head>
+<body>
+<div id="container">
+
+  <div id="login-screen">
+    <h2>Cumber - Anmeldung</h2>
+    <input id="email" type="email" placeholder="E-Mail" autocomplete="off" />
+    <input id="password" type="password" placeholder="Passwort" autocomplete="off" />
+    <button id="btn-login">Anmelden / Registrieren</button>
+    <div id="login-error" class="warning"></div>
+  </div>
+
+  <div id="app-screen" style="display:none;">
+    <div>
+      <button class="nav-btn" id="btn-logout">Abmelden</button>
+      <button class="nav-btn" id="btn-profile">Profil</button>
+      <button class="nav-btn" id="btn-generate-code">Zugangscode generieren (1x/Woche)</button>
+      <button class="nav-btn" id="btn-create-post">Post erstellen (1x/Woche)</button>
+      <button class="nav-btn" id="btn-search-user">User suchen (Username)</button>
+    </div>
+    <hr />
+
+    <div id="content-area"></div>
+  </div>
+
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-storage-compat.js"></script>
+<script>
+  // --------- Firebase Config hier ersetzen ---------
+  const firebaseConfig = {
+  apiKey: "AIzaSyCbYFfWZc1UQsZGn6z-S16Hh5oBKRQNk0I",
+  authDomain: "cumber-social.firebaseapp.com",
+  projectId: "cumber-social",
+  storageBucket: "cumber-social.firebasestorage.app",
+  messagingSenderId: "401288193767",
+  appId: "1:401288193767:web:1f5fcfbf3a3919cd116442",
+  measurementId: "G-WT4ME415MF"
+  };
+  // -----------------------------------------------
+
+  // Firebase initialisieren
+  firebase.initializeApp(firebaseConfig);
+  const auth = firebase.auth();
+  const db = firebase.firestore();
+  const storage = firebase.storage();
+
+  // Hilfsfunktionen
+  function sanitizeText(text) {
+    // Verhindere Links in Bio und Posts
+    const forbidden = ["http://", "https://", "www.", ".com", ".net", ".de", ".org"];
+    for (const f of forbidden) {
+      if (text.toLowerCase().includes(f)) return false;
+    }
+    return true;
+  }
+
+  function getWeekNumber(date) {
+    // https://stackoverflow.com/a/6117889/15164646
+    const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+    const dayNum = d.getUTCDay() || 7;
+    d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(d.getUTCFullYear(),0,1));
+    return Math.ceil((((d - yearStart) / 86400000) + 1)/7);
+  }
+
+  // Aktuellen User speichern
+  let currentUser = null;
+  let currentUserData = null;
+
+  // UI Elemente
+  const loginScreen = document.getElementById("login-screen");
+  const appScreen = document.getElementById("app-screen");
+  const loginError = document.getElementById("login-error");
+  const contentArea = document.getElementById("content-area");
+
+  // Login-Button
+  document.getElementById("btn-login").onclick = async () => {
+    loginError.textContent = "";
+    const email = document.getElementById("email").value.trim();
+    const password = document.getElementById("password").value.trim();
+    if (!email || !password) {
+      loginError.textContent = "E-Mail und Passwort sind Pflicht.";
+      return;
+    }
+    try {
+      // Versuch anmelden
+      await auth.signInWithEmailAndPassword(email, password);
+    } catch(e) {
+      // Wenn Fehler, registrieren
+      if (e.code === "auth/user-not-found") {
+        try {
+          await auth.createUserWithEmailAndPassword(email, password);
+          alert("Registrierung erfolgreich. Bitte nochmal anmelden.");
+        } catch(regErr) {
+          loginError.textContent = "Registrierung fehlgeschlagen: " + regErr.message;
+          return;
+        }
+      } else {
+        loginError.textContent = "Fehler: " + e.message;
+        return;
+      }
+    }
+  };
+
+  // Auth-Status überwachen
+  auth.onAuthStateChanged(async user => {
+    if (user) {
+      currentUser = user;
+      // Lade User-Daten aus Firestore oder neu anlegen
+      const doc = await db.collection("users").doc(user.uid).get();
+      if (!doc.exists) {
+        // Userdaten anlegen
+        await db.collection("users").doc(user.uid).set({
+          username: user.email.split("@")[0],
+          bio: "",
+          invitations: [],   // Array für ausgegebene Zugangscodes {code, week, used}
+          invitedBy: null,   // Wer hat eingeladen (uid)
+          createdAt: firebase.firestore.FieldValue.serverTimestamp()
+        });
+      }
+      currentUserData = (await db.collection("users").doc(user.uid).get()).data();
+      showAppScreen();
+    } else {
+      currentUser = null;
+      currentUserData = null;
+      showLoginScreen();
+    }
+  });
+
+  // UI wechseln
+  function showLoginScreen() {
+    loginScreen.style.display = "block";
+    appScreen.style.display = "none";
+  }
+  function showAppScreen() {
+    loginScreen.style.display = "none";
+    appScreen.style.display = "block";
+    showProfile();
+  }
+
+  // Buttons Navigation
+  document.getElementById("btn-logout").onclick = () => auth.signOut();
+  document.getElementById("btn-profile").onclick = () => showProfile();
+  document.getElementById("btn-generate-code").onclick = () => generateInvitationCode();
+  document.getElementById("btn-create-post").onclick = () => createPost();
+  document.getElementById("btn-search-user").onclick = () => searchUser();
+
+  // Profil anzeigen und bearbeiten
+  async function showProfile() {
+    contentArea.innerHTML = "";
+    const doc = await db.collection("users").doc(currentUser.uid).get();
+    currentUserData = doc.data();
+
+    const container = document.createElement("div");
+
+    container.innerHTML = `<h3>Profil von <b>${currentUserData.username}</b></h3>`;
+
+    // Bio-Editor
+    const bioLabel = document.createElement("label");
+    bioLabel.textContent = "Bio (keine Links erlaubt, max 150 Zeichen):";
+    container.appendChild(bioLabel);
+
+    const bioTextarea = document.createElement("textarea");
+    bioTextarea.value = currentUserData.bio || "";
+    bioTextarea.maxLength = 150;
+    container.appendChild(bioTextarea);
+
+    const warning = document.createElement("div");
+    warning.className = "link-warning";
+    container.appendChild(warning);
+
+    const saveBtn = document.createElement("button");
+    saveBtn.textContent = "Bio speichern";
+    container.appendChild(saveBtn);
+
+    saveBtn.onclick = async () => {
+      if (!sanitizeText(bioTextarea.value)) {
+        warning.textContent = "Links sind nicht erlaubt!";
+        return;
+      }
+      warning.textContent = "";
+      await db.collection("users").doc(currentUser.uid).update({ bio: bioTextarea.value });
+      alert("Bio gespeichert.");
+    };
+
+    // Liste der ausgegebenen Einladungscodes zeigen
+    const invLabel = document.createElement("p");
+    invLabel.textContent = "Ausgegebene Zugangscodes (1 pro Woche, gültig 7 Tage):";
+    container.appendChild(invLabel);
+
+    const list = document.createElement("ul");
+    for (const inv of currentUserData.invitations || []) {
+      const item = document.createElement("li");
+      item.textContent = `${inv.code} - Woche ${inv.week} - ${inv.used ? "Genutzt" : "Offen"}`;
+      list.appendChild(item);
+    }
+    container.appendChild(list);
+
+    contentArea.appendChild(container);
+  }
+
+  // Einladungscode generieren (1x pro Woche)
+  async function generateInvitationCode() {
+    contentArea.innerHTML = "<h3>Zugangscode generieren</h3>";
+    const now = new Date();
+    const weekNum = getWeekNumber(now);
+
+    // Prüfen ob schon ein Code diese Woche erzeugt wurde
+    const usedThisWeek = (currentUserData.invitations || []).some(i => i.week === weekNum);
+    if (usedThisWeek) {
+      contentArea.innerHTML += "<p class='warning'>Du hast für diese Woche bereits einen Zugangscode generiert.</p>";
+      return;
+    }
+
+    // Code generieren (z.B. 6-stellig, Buchstaben + Zahlen)
+    const code = Math.random().toString(36).substring(2,8).toUpperCase();
+
+    // Speichern
+    currentUserData.invitations = currentUserData.invitations || [];
+    currentUserData.invitations.push({ code, week: weekNum, used: false });
+    await db.collection("users").doc(currentUser.uid).update({ invitations: currentUserData.invitations });
+
+    contentArea.innerHTML += `<p>Dein Zugangscode für diese Woche:<br><b>${code}</b></p>`;
+    contentArea.innerHTML += `<p>Gültig 7 Tage, kann nur 1x verwendet werden.</p>`;
+  }
+
+  // Post erstellen (1x pro Woche)
+  async function createPost() {
+    contentArea.innerHTML = "<h3>Post erstellen (1x pro Woche)</h3>";
+
+    const now = new Date();
+    const weekNum = getWeekNumber(now);
+
+    // Prüfen, ob bereits ein Post diese Woche existiert
+    const postsSnap = await db.collection("posts")
+      .where("authorUid", "==", currentUser.uid)
+      .where("week", "==", weekNum)
+      .get();
+
+    if (!postsSnap.empty) {
+      contentArea.innerHTML += "<p class='warning'>Du hast bereits einen Post für diese Woche erstellt.</p>";
+      return;
+    }
+
+    const container = document.createElement("div");
+
+    const textArea = document.createElement("textarea");
+    textArea.placeholder = "Text (max 300 Zeichen, keine Links erlaubt)";
+    textArea.maxLength = 300;
+    container.appendChild(textArea);
+
+    const linkWarn = document.createElement("div");
+    linkWarn.className = "link-warning";
+    container.appendChild(linkWarn);
+
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.accept = "image/*";
+    container.appendChild(fileInput);
+
+    const submitBtn = document.createElement("button");
+    submitBtn.textContent = "Post absenden";
+    container.appendChild(submitBtn);
+
+    submitBtn.onclick = async () => {
+      if (!sanitizeText(textArea.value)) {
+        linkWarn.textContent = "Links sind nicht erlaubt!";
+        return;
+      }
+      linkWarn.textContent = "";
+
+      if (!textArea.value.trim()) {
+        alert("Text darf nicht leer sein.");
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Wird hochgeladen...";
+
+      let imageUrl = null;
+      if (fileInput.files.length > 0) {
+        const file = fileInput.files[0];
+        const storageRef = storage.ref();
+        const imageRef = storageRef.child('post_images/' + currentUser.uid + '_' + Date.now() + '_' + file.name);
+        try {
+          await imageRef.put(file);
+          imageUrl = await imageRef.getDownloadURL();
+        } catch(e) {
+          alert("Fehler beim Hochladen des Bildes: " + e.message);
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Post absenden";
+          return;
+        }
+      }
+
+      await db.collection("posts").add({
+        authorUid: currentUser.uid,
+        text: textArea.value.trim(),
+        imageUrl,
+        week: weekNum,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+
+      alert("Post wurde veröffentlicht.");
+      showProfile();
+    };
+
+    contentArea.appendChild(container);
+  }
+
+  // User suchen und Profil anzeigen (über exakten Usernamen)
+  async function searchUser() {
+    contentArea.innerHTML = "<h3>User suchen (exakter Username)</h3>";
+    const container = document.createElement("div");
+
+    const input = document.createElement("input");
+    input.placeholder = "Genauen Username eingeben";
+    container.appendChild(input);
+
+    const btn = document.createElement("button");
+    btn.textContent = "Suchen";
+    container.appendChild(btn);
+
+    const resultArea = document.createElement("div");
+    container.appendChild(resultArea);
+
+    btn.onclick = async () => {
+      const username = input.value.trim();
+      if (!username) {
+        resultArea.textContent = "Bitte Username eingeben.";
+        return;
+      }
+
+      // Suche in Users-Collection nach username Feld
+      const querySnap = await db.collection("users").where("username", "==", username).get();
+      if (querySnap.empty) {
+        resultArea.textContent = "Kein Nutzer mit diesem Namen gefunden.";
+        return;
+      }
+
+      const userDoc = querySnap.docs[0];
+      const userData = userDoc.data();
+
+      // Profil anzeigen
+      resultArea.innerHTML = `<h4>Profil von ${userData.username}</h4>
+        <p>Bio: ${userData.bio || "(leer)"}</p>`;
+
+      // Zeige Posts dieser Person (max 5, sortiert nach Datum)
+      const postsSnap = await db.collection("posts")
+        .where("authorUid", "==", userDoc.id)
+        .orderBy("createdAt", "desc")
+        .limit(5)
+        .get();
+
+      if (postsSnap.empty) {
+        resultArea.innerHTML += "<p>Keine Posts vorhanden.</p>";
+      } else {
+        postsSnap.forEach(postDoc => {
+          const post = postDoc.data();
+          resultArea.innerHTML += `<hr>
+            <p>${post.text}</p>`;
+          if (post.imageUrl) {
+            resultArea.innerHTML += `<img src="${post.imageUrl}" alt="Bild" />`;
+          }
+        });
+      }
+    };
+
+    contentArea.appendChild(container);
+  }
+</script>
+</body>
+</html>
